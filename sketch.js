@@ -70,6 +70,25 @@ function isClaimable(s) {
 let claimFlash = null; // { nx, ny, pair, t0 } in world fractions + millis()
 const CLAIM_FLASH_MS = 400;
 
+// --- solve screen (Step 15) ---
+// After the end bar has been up for SOLVE_DELAY_MS the sketch switches
+// itself to an arrangement screen: your own four found clues in slots
+// numbered 1–4, drag one onto another to swap them, so the decoder can
+// call out an order and the player lines the clues up to match. Own half
+// only (TEAR for ①, ACRE for ②). The order lives in sessionStorage so a
+// reload restores it.
+const SOLVE_DELAY_MS = 4000; // end bar → solve screen
+const SOLVE_ORDER_KEY = 'hidden-clues-solve-order';
+const TOP_BAR_H = 76; // top-bar strip height (drawTopBar)
+
+let gamePhase = 'world'; // 'world' (map) → 'solve' (arrangement) — one-way
+let solveT0 = null; // millis() when the end condition first became true
+let solveOrder = [1, 2, 3, 4]; // pair numbers left→right under slots 1–4
+let dragPair = 0; // pair under the finger (0 = nothing being dragged)
+let dragFromSlot = -1; // slot the dragged tile was picked up from
+let dragX = 0; // pointer position while dragging — the tile follows it
+let dragY = 0;
+
 function tryClaim(tapX, tapY) {
   const st = window.shared;
   if (!st || myRole === 0 || !symbols) return false;
@@ -196,6 +215,15 @@ function draw() {
   if (seedVal != null && symbolsSeed !== seedVal) {
     symbols = buildWorld(seedVal);
     symbolsSeed = seedVal;
+  }
+
+  // --- solve screen (Step 15): end bar → auto-switch after the delay ---
+  updatePhase();
+  if (gamePhase === 'solve') {
+    drawSolveScreen();
+    drawConnectionStatus();
+    drawTopBar();
+    return; // no map, scanner, invite or end bar on this screen
   }
 
   // --- world (translated by the camera) ---
@@ -370,6 +398,152 @@ function drawEndBar() {
   pop();
 }
 
+// --- solve screen (Step 15) ---
+// Phase transition: the end bar (drawEndBar) shows while allFound() first
+// holds; SOLVE_DELAY_MS later the map is replaced by the arrangement
+// screen. If the end condition ever reverts (server reset) we go back to
+// the map, and a reload therefore re-runs the delay before returning.
+function updatePhase() {
+  if (!allFound()) {
+    solveT0 = null;
+    if (gamePhase === 'solve') gamePhase = 'world';
+    return;
+  }
+  if (solveT0 == null) solveT0 = millis();
+  if (gamePhase === 'world' && millis() - solveT0 >= SOLVE_DELAY_MS) {
+    solveOrder = loadSolveOrder();
+    gamePhase = 'solve';
+    dragPair = 0;
+    dragFromSlot = -1;
+  }
+}
+
+// the order is a permutation of 1..4 — anything else (corrupt storage,
+// a stale value) falls back to the default slot order
+function loadSolveOrder() {
+  try {
+    const a = JSON.parse(sessionStorage.getItem(SOLVE_ORDER_KEY));
+    if (Array.isArray(a) && a.length === 4 && a.slice().sort((x, y) => x - y).join() === '1,2,3,4') {
+      return a;
+    }
+  } catch (e) { /* corrupt — fall through to the default */ }
+  return [1, 2, 3, 4];
+}
+
+function saveSolveOrder() {
+  try {
+    sessionStorage.setItem(SOLVE_ORDER_KEY, JSON.stringify(solveOrder));
+  } catch (e) { /* private mode etc. — order just won't survive a reload */ }
+}
+
+// slot geometry, shared by the drawing and the pointer handlers so
+// hit-testing always matches what is on screen (recomputed from the
+// live width/height, so a resize mid-drag stays honest)
+function solveLayout() {
+  const gap = 16;
+  const headerH = 64; // header line below the top bar
+  const labelH = 44; // numbered-circle row under the slots
+  const top = TOP_BAR_H + headerH;
+  const areaH = height - 24 - top - labelH;
+  const slotW = Math.max(56, Math.min((width - 40 - 3 * gap) / 4, areaH));
+  const rowW = 4 * slotW + 3 * gap;
+  const startX = (width - rowW) / 2;
+  const rowY = top + Math.max(0, (areaH - slotW) / 2);
+  const slots = [];
+  for (let k = 0; k < 4; k++) {
+    slots.push({ x: startX + k * (slotW + gap), y: rowY, w: slotW, h: slotW });
+  }
+  return { slots, labelY: rowY + slotW + 22 };
+}
+
+function solveSlotAt(px, py) {
+  const slots = solveLayout().slots;
+  for (let k = 0; k < 4; k++) {
+    const s = slots[k];
+    if (px >= s.x && px <= s.x + s.w && py >= s.y && py <= s.y + s.h) return k;
+  }
+  return -1;
+}
+
+function drawSolveScreen() {
+  const L = solveLayout();
+  const side = myRole === 2 ? 'ACRE' : 'TEAR';
+
+  push();
+  textAlign(CENTER, CENTER);
+
+  // header
+  noStroke();
+  fill(0);
+  textStyle(BOLD);
+  textSize(21);
+  text('Arrange your clues', width / 2, TOP_BAR_H + 32);
+  textStyle(NORMAL);
+
+  // four numbered slots, each holding its tile
+  for (let k = 0; k < 4; k++) {
+    const s = L.slots[k];
+
+    // slot box — empty while its tile is in the dragging hand
+    fill(255);
+    stroke(0);
+    strokeWeight(3);
+    rect(s.x, s.y, s.w, s.h);
+    if (!(dragPair !== 0 && k === dragFromSlot)) {
+      drawSolveTile(solveOrder[k], side, s.x, s.y, s.w, s.h);
+    }
+
+    // numbered label 1–4 under the slot
+    const cx = s.x + s.w / 2;
+    fill(255);
+    stroke(0);
+    strokeWeight(3);
+    circle(cx, L.labelY, 30);
+    fill(0);
+    noStroke();
+    textStyle(BOLD);
+    textSize(17);
+    text(String(k + 1), cx, L.labelY + 1);
+    textStyle(NORMAL);
+  }
+
+  // the tile under the finger, on top of everything
+  if (dragPair !== 0) {
+    const s = L.slots[dragFromSlot];
+    drawSolveTile(dragPair, side, dragX - s.w / 2, dragY - s.h / 2, s.w, s.h);
+  }
+
+  pop();
+}
+
+// one clue tile: your own half's art at full strength (Step 12), or the
+// shape+letter placeholder when the file is missing — same language as
+// the map symbols
+function drawSolveTile(pair, side, x, y, w, h) {
+  const pad = 8;
+  const art = clueArt[side][pair - 1];
+  if (art) {
+    image(art, x + pad, y + pad, w - pad * 2, h - pad * 2);
+    return;
+  }
+
+  const col = PAIR_COLORS[pair - 1];
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const d = Math.min(w, h) - pad * 2;
+  fill(col[0], col[1], col[2]);
+  stroke(0);
+  strokeWeight(3);
+  if (side === 'TEAR') circle(cx, cy, d);
+  else rect(cx - d / 2, cy - d / 2, d, d);
+  fill(0);
+  noStroke();
+  textStyle(BOLD);
+  textSize(Math.round(d * 0.4));
+  text('ABCD'[pair - 1], cx, cy + 2);
+  textStyle(NORMAL);
+}
+
 // --- waiting for the seed (Step 6) ---
 function drawWaitingForWorld() {
   const waiting =
@@ -466,7 +640,7 @@ function drawConnectionStatus() {
 function drawTopBar() {
   if (myRole === 0) return;
   const st = window.shared;
-  const barH = 76;
+  const barH = TOP_BAR_H;
 
   push();
 
@@ -635,10 +809,29 @@ function mousePressed() {
   pressY = mouseY;
   downX = mouseX;
   downY = mouseY;
+
+  // solve screen (Step 15): pick up the tile under the finger
+  if (gamePhase === 'solve') {
+    const slot = solveSlotAt(mouseX, mouseY);
+    if (slot >= 0) {
+      dragPair = solveOrder[slot];
+      dragFromSlot = slot;
+      dragX = mouseX;
+      dragY = mouseY;
+    }
+  }
   return false;
 }
 
 function mouseDragged() {
+  // solve screen: no panning — the grabbed tile follows the finger
+  if (gamePhase === 'solve') {
+    if (dragPair !== 0) {
+      dragX = mouseX;
+      dragY = mouseY;
+    }
+    return false;
+  }
   camX -= mouseX - pressX;
   camY -= mouseY - pressY;
   pressX = mouseX;
@@ -647,6 +840,25 @@ function mouseDragged() {
 }
 
 function mouseReleased() {
+  if (gamePhase === 'solve') {
+    // drop: over a different slot swaps the two tiles; off any slot (or a
+    // sub-20 px jittery tap — same threshold as claiming) snaps back
+    if (dragPair !== 0) {
+      const moved = Math.hypot(mouseX - downX, mouseY - downY);
+      const target = solveSlotAt(mouseX, mouseY);
+      if (moved >= 20 && target >= 0 && target !== dragFromSlot) {
+        const from = dragFromSlot;
+        const tmp = solveOrder[target];
+        solveOrder[target] = solveOrder[from];
+        solveOrder[from] = tmp;
+        saveSolveOrder();
+      }
+      dragPair = 0;
+      dragFromSlot = -1;
+    }
+    return false;
+  }
+
   // tap vs drag (Step 10): compare press with release — under 20 px is a
   // tap (finger jitter on a phone easily exceeds 10 px), more is a drag,
   // and a drag must never claim.
