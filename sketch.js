@@ -39,17 +39,17 @@ const PAIR_COLORS = [
 ];
 
 // --- visibility ladder (Step 8) ---
-// own unfound 10%, partner unfound 0% (invisible — players found the ghost
-// clues confusing), own found 100%, partner found 50%
+// own unfound 10%, own found 100% — partner clues NEVER render on this
+// device (the ghost clues confused players about which clue was theirs, so
+// both partner states are 0%: you only ever see your own four; partner
+// progress shows in the top-bar slots instead)
 function symbolAlpha(s) {
   const st = window.shared;
   if (!st) return 0;
   const mine = (s.side === 'TEAR') === (myRole !== 2); // TEAR belongs to player 1
-  const found = mine
-    ? (myRole === 2 ? st.p2Found : st.p1Found)[s.pair - 1]
-    : (myRole === 2 ? st.p1Found : st.p2Found)[s.pair - 1];
-  if (mine) return found ? 1 : 0.1;
-  return found ? 0.5 : 0; // partner unfound: invisible
+  if (!mine) return 0; // partner: never visible here
+  const found = (myRole === 2 ? st.p2Found : st.p1Found)[s.pair - 1];
+  return found ? 1 : 0.1;
 }
 
 // only your own unfound symbol can be claimed (Step 10 uses this)
