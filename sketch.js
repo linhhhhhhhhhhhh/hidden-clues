@@ -412,12 +412,21 @@ function updatePhase() {
 // time the screen is opened (reload included): no persistence, so the next
 // group always starts from the beginning
 
-// empty slots + the four clues shuffled into the inventory row, so the
-// starting order can never hint at the answer
+// empty slots + the four clues shuffled into the inventory row. The order
+// may be anything EXCEPT the correct one — a plain shuffle lands on 1-2-3-4
+// with probability 1/24, which would spell the answer straight off the row,
+// so if the shuffle ever produces it, two random tiles are swapped to break
+// it (every other order stays equally likely).
 function defaultSolveLayout() {
   const a = [1, 2, 3, 4];
   for (let i = a.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
+    const t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+  if (a[0] === 1 && a[1] === 2 && a[2] === 3 && a[3] === 4) {
+    const i = Math.floor(Math.random() * 4);
+    let j = Math.floor(Math.random() * 3);
+    if (j >= i) j++; // two distinct positions
     const t = a[i]; a[i] = a[j]; a[j] = t;
   }
   return [null, null, null, null, a[0], a[1], a[2], a[3]];
