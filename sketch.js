@@ -76,9 +76,9 @@ const CLAIM_FLASH_MS = 400;
 // your own four found clues laid out beneath as a shuffled inventory
 // (random so the row order never hints at the answer). Drag tiles up
 // into the slots in the order the decoder calls out. Own half only
-// (TEAR for ①, ACRE for ②). The full layout lives in sessionStorage so
-// a reload restores it.
-const SOLVE_LAYOUT_KEY = 'hidden-clues-solve-layout';
+// (TEAR for ①, ACRE for ②). Nothing is persisted: every entry to the
+// screen — including after a reload — starts from empty slots with a
+// freshly shuffled inventory, so each new group begins from scratch.
 const TOP_BAR_H = 76; // top-bar strip height (drawTopBar)
 
 let gamePhase = 'world'; // 'world' (map) → 'solve' (arrangement) — one-way
@@ -408,26 +408,9 @@ function updatePhase() {
 }
 
 // the layout is eight cells — four slots then four inventory positions —
-// holding a permutation of 1..4 and four nulls; anything else (corrupt
-// storage, a stale value) starts from empty slots with a fresh shuffle
-function loadSolveLayout() {
-  try {
-    const a = JSON.parse(sessionStorage.getItem(SOLVE_LAYOUT_KEY));
-    if (Array.isArray(a) && a.length === 8) {
-      const tiles = a.filter(v => v !== null);
-      if (tiles.length === 4 && tiles.slice().sort((x, y) => x - y).join() === '1,2,3,4') {
-        return a;
-      }
-    }
-  } catch (e) { /* corrupt — fall through to a fresh shuffle */ }
-  return defaultSolveLayout();
-}
-
-function saveSolveLayout() {
-  try {
-    sessionStorage.setItem(SOLVE_LAYOUT_KEY, JSON.stringify(posTiles));
-  } catch (e) { /* private mode etc. — layout just won't survive a reload */ }
-}
+// holding a permutation of 1..4 and four nulls, rebuilt from scratch every
+// time the screen is opened (reload included): no persistence, so the next
+// group always starts from the beginning
 
 // empty slots + the four clues shuffled into the inventory row, so the
 // starting order can never hint at the answer
@@ -921,7 +904,6 @@ function mouseReleased() {
         const displaced = posTiles[target];
         posTiles[target] = posTiles[dragFromPos];
         posTiles[dragFromPos] = displaced; // null → the tile simply moves
-        saveSolveLayout();
       }
       dragPair = 0;
       dragFromPos = -1;
@@ -935,7 +917,7 @@ function mouseReleased() {
     if (allFound()) {
       const r = solveButtonRect();
       if (mouseX >= r.x && mouseX <= r.x + r.w && mouseY >= r.y && mouseY <= r.y + r.h) {
-        posTiles = loadSolveLayout();
+        posTiles = defaultSolveLayout(); // always a fresh start — never a restored one
         gamePhase = 'solve';
         dragPair = 0;
         dragFromPos = -1;
