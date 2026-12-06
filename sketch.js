@@ -110,12 +110,39 @@ let dragFromPos = -1; // position (0-7) the dragged tile was picked up from
 let dragX = 0; // pointer position while dragging — the tile follows it
 let dragY = 0;
 
+// --- world scale (Step 16 extension) ---
+// World size is LOCAL to each phone (never synced — only the seed is), and
+// every world position is a normalised fraction of it, so instruction
+// phones can explore a LARGER world without touching the players: 5× the
+// screen for role 3+, 3× for ①/② (their layout is fractions × the same
+// 3× world, byte-identical to before).
+const PLAYER_WORLD_SCALE = 3;
+const INSTRUCTION_WORLD_SCALE = 5;
+
+function worldScale() {
+  return myRole === 3 ? INSTRUCTION_WORLD_SCALE : PLAYER_WORLD_SCALE;
+}
+
+// The camera is seeded at the world centre in setup() — but the role isn't
+// known yet (and a resolver tie-break can change it later), so watch the
+// scale each frame and re-centre the moment it changes: ③ then spawns at
+// the centre of ITS 5× world (the sign is there), while players' scale
+// never changes and their camera never jumps.
+let lastWorldScale = 0;
+function recenterCameraIfScaled() {
+  const s = worldScale();
+  if (s === lastWorldScale) return;
+  lastWorldScale = s;
+  camX = (width * s - width) / 2;
+  camY = (height * s - height) / 2;
+}
+
 function tryClaim(tapX, tapY) {
   const st = window.shared;
   if (!st || !isPlayerRole() || !symbols) return false;
 
-  const worldW = width * 3;
-  const worldH = height * 3;
+  const worldW = width * worldScale();
+  const worldH = height * worldScale();
   const side = width * 0.6;
   const winX = width / 2 - side / 2;
   const winY = height / 2 - side / 2;
@@ -191,14 +218,16 @@ async function setup() {
     )
   );
 
-  // start at the world centre (the world is 3× the screen)
+  // start at the world centre of the default 3× world — the role isn't
+  // known yet; recenterCameraIfScaled() adjusts once it pins (③ → 5×)
   camX = width;
   camY = height;
 }
 
 function draw() {
-  const worldW = width * 3;
-  const worldH = height * 3;
+  recenterCameraIfScaled(); // role pin (or resolver change) → re-centre first
+  const worldW = width * worldScale();
+  const worldH = height * worldScale();
 
   // keep the view inside the world (also after a resize)
   camX = constrain(camX, 0, worldW - width);
