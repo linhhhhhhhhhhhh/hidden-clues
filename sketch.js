@@ -554,10 +554,13 @@ function drawSolveScreen() {
     if (posTiles[k] != null && !carrying(k)) {
       drawSolveTile(posTiles[k], side, s.x, s.y, s.w, s.h);
     }
-    // partner's arrangement, live above yours — nothing shows until they
-    // have actually placed a tile in their slot k
+    // partner's arrangement, live above yours — half size, floating just
+    // over the slot's top edge so it never covers your own tile; nothing
+    // shows until they have actually placed a tile in their slot k
     if (pArr && pArr[k] != null) {
-      drawSolveTile(pArr[k], pSide, s.x, s.y, s.w, s.h, 77);
+      const gz = s.w * 0.5; // 50 % size reduction
+      const gy = Math.max(TOP_BAR_H + 48, s.y - gz - 6); // clear of the header
+      drawSolveTile(pArr[k], pSide, s.x + (s.w - gz) / 2, gy, gz, gz, 77);
     }
   }
 
