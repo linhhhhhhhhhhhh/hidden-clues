@@ -127,14 +127,31 @@ function worldScale() {
 // known yet (and a resolver tie-break can change it later), so watch the
 // scale each frame and re-centre the moment it changes: ③ then spawns at
 // the centre of ITS 5× world (the sign is there), while players' scale
-// never changes and their camera never jumps.
+// never changes and their camera never jumps. A canvas resize (windowResized
+// — e.g. the mobile URL bar collapsing) also changes the world size under a
+// fixed camera, which would drag ③'s sign off the middle of the map, so the
+// camera follows resizes too: shift it by the change in the ideal centre, and
+// a centred view stays centred while a panned one keeps its offset.
 let lastWorldScale = 0;
+let lastCanvasW = 0;
+let lastCanvasH = 0;
 function recenterCameraIfScaled() {
   const s = worldScale();
-  if (s === lastWorldScale) return;
-  lastWorldScale = s;
-  camX = (width * s - width) / 2;
-  camY = (height * s - height) / 2;
+  if (s !== lastWorldScale) {
+    lastWorldScale = s;
+    lastCanvasW = width;
+    lastCanvasH = height;
+    camX = (width * s - width) / 2;
+    camY = (height * s - height) / 2;
+    return;
+  }
+  if (width !== lastCanvasW || height !== lastCanvasH) {
+    // ideal centre = size × (scale − 1) / 2 — follow its delta on resize
+    camX += ((width - lastCanvasW) * (s - 1)) / 2;
+    camY += ((height - lastCanvasH) * (s - 1)) / 2;
+    lastCanvasW = width;
+    lastCanvasH = height;
+  }
 }
 
 function tryClaim(tapX, tapY) {
