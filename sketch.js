@@ -219,6 +219,7 @@ function draw() {
   // --- solve screen (Step 15): reached only via the button after the end bar ---
   updatePhase();
   if (gamePhase === 'solve') {
+    syncArrangement(); // publish my slot row (drift → shareSet) for the partner's ghost
     drawSolveScreen();
     drawConnectionStatus();
     drawTopBar();
@@ -498,10 +499,39 @@ function solvePosAt(px, py) {
   return i >= 0 ? 4 + i : -1;
 }
 
+// --- partner arrangement sync (Step 15) ---
+// Each phone's slot row lives in its own sessionStorage, so it would never
+// reach the partner. Publish it to `shared` under a role-keyed name
+// (`arr1`/`arr2`) — the same per-role pattern as p1Found/p2Found, so the two
+// players can never overwrite each other — and re-publish whenever the local
+// row drifts from what the room holds (covers every drop and a reload that
+// restored the layout). The partner reads it back and ghosts it over their
+// own slots at 30 % opacity, live.
+function myArrKey() {
+  return myRole === 2 ? 'arr2' : 'arr1';
+}
+function partnerArrKey() {
+  return myRole === 2 ? 'arr1' : 'arr2';
+}
+
+function syncArrangement() {
+  if (!window.shareConnected || window.shareError || !window.shared) return;
+  if (myRole !== 1 && myRole !== 2) return;
+  const mine = posTiles.slice(0, 4); // only the slot row — inventory stays private
+  const cur = window.shared[myArrKey()];
+  if (Array.isArray(cur) && cur.length === 4 && cur.join() === mine.join()) return;
+  shareSet(myArrKey(), mine);
+}
+
 function drawSolveScreen() {
   const L = solveLayout();
   const side = myRole === 2 ? 'ACRE' : 'TEAR';
   const carrying = p => dragPair !== 0 && dragFromPos === p;
+
+  // partner's slot row, ghosted over the same boxes at 30 % (77/255)
+  const st = window.shared;
+  const pArr = st ? st[partnerArrKey()] : null;
+  const pSide = side === 'TEAR' ? 'ACRE' : 'TEAR';
 
   push();
   textAlign(CENTER, CENTER);
@@ -523,6 +553,11 @@ function drawSolveScreen() {
     rect(s.x, s.y, s.w, s.h);
     if (posTiles[k] != null && !carrying(k)) {
       drawSolveTile(posTiles[k], side, s.x, s.y, s.w, s.h);
+    }
+    // partner's arrangement, live above yours — nothing shows until they
+    // have actually placed a tile in their slot k
+    if (pArr && pArr[k] != null) {
+      drawSolveTile(pArr[k], pSide, s.x, s.y, s.w, s.h, 77);
     }
   }
 
@@ -546,12 +581,16 @@ function drawSolveScreen() {
 
 // one clue tile: your own half's art at full strength (Step 12), or the
 // shape+letter placeholder when the file is missing — same language as
-// the map symbols
-function drawSolveTile(pair, side, x, y, w, h) {
+// the map symbols. `alpha` (default 255) is how the partner's ghost copy
+// renders at 30 %; tint() drives images, fill/stroke alpha drives shapes
+// (p5 2.3.2 ignores tint for shapes — same rule as the visibility ladder).
+function drawSolveTile(pair, side, x, y, w, h, alpha = 255) {
   const pad = 8;
   const art = clueArt[side][pair - 1];
   if (art) {
+    tint(255, alpha);
     image(art, x + pad, y + pad, w - pad * 2, h - pad * 2);
+    noTint();
     return;
   }
 
@@ -559,12 +598,12 @@ function drawSolveTile(pair, side, x, y, w, h) {
   const cx = x + w / 2;
   const cy = y + h / 2;
   const d = Math.min(w, h) - pad * 2;
-  fill(col[0], col[1], col[2]);
-  stroke(0);
+  fill(col[0], col[1], col[2], alpha);
+  stroke(0, alpha);
   strokeWeight(3);
   if (side === 'TEAR') circle(cx, cy, d);
   else rect(cx - d / 2, cy - d / 2, d, d);
-  fill(0);
+  fill(0, alpha);
   noStroke();
   textStyle(BOLD);
   textSize(Math.round(d * 0.4));
