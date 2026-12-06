@@ -12,8 +12,30 @@ const SYMBOL_D = 96; // symbol size in px: art box, placeholder, tap tolerance b
 
 // --- roles (Step 5) ---
 const ROLE_KEY = 'hidden-clues-role'; // sessionStorage: per tab/phone, survives reload
-let myRole = 0; // 0 = not pinned yet, else 1 or 2
+let myRole = 0; // 0 = not pinned yet, else 1, 2 (players) or 3+ (instruction phones)
 const livePeers = new Set(); // other phones we know to be in the room
+
+// players claim clues and arrange them; role 3+ only ever pans and reads
+function isPlayerRole() {
+  return myRole === 1 || myRole === 2;
+}
+
+// --- instruction phones (Step 16): role 3 and up ---
+// The third (and every later) phone to open the same link pins role 3: it
+// gets its OWN copy of the 3×3 world where four riddle cards sit at
+// derived-seed positions plus a sign at the world centre. The cards are
+// never drawn on the players' screens and the clue symbols are never drawn
+// on this one, so neither screen can leak to the other device. Pan only —
+// no scanner claim, no solve screen, no arrange button.
+const CENTER_MESSAGE = 'Find and read the “riddles” across the map to figure out how to arrange the clues in the correct order';
+const RIDDLES = [
+  `Tomatoes always taste best when eaten first, whether it's in soup, a condiment, main dish or more`,
+  `The sun is the brightest star that's closest to us, but it only comes second to the true brightest one`,
+  `Mint ice cream is enjoyed by many, but also hated just as much. It's a shame many won't put it as their top choice but as their third instead`,
+  `Sapphires are beautiful gems that many people love, but because they can be so expensive, they're usually the last thing people think about in using as a gift`
+];
+let riddleCards = null; // { nx, ny, text } × 4, built from the shared seed
+let riddleSeed = null;  // the seed they were built from
 
 // --- world layout (Step 7) ---
 let symbols = null; // eight placeholder positions, normalized 0..1 within the world
@@ -45,7 +67,7 @@ const PAIR_COLORS = [
 // progress shows in the top-bar slots instead)
 function symbolAlpha(s) {
   const st = window.shared;
-  if (!st) return 0;
+  if (!st || !isPlayerRole()) return 0; // role 3+ never draws clue symbols
   const mine = (s.side === 'TEAR') === (myRole !== 2); // TEAR belongs to player 1
   if (!mine) return 0; // partner: never visible here
   const found = (myRole === 2 ? st.p2Found : st.p1Found)[s.pair - 1];
@@ -55,7 +77,7 @@ function symbolAlpha(s) {
 // only your own unfound symbol can be claimed (Step 10 uses this)
 function isClaimable(s) {
   const st = window.shared;
-  if (!st || myRole === 0) return false;
+  if (!st || !isPlayerRole()) return false;
   const mine = (s.side === 'TEAR') === (myRole !== 2);
   const found = (myRole === 2 ? st.p2Found : st.p1Found)[s.pair - 1];
   return mine && !found;
@@ -90,7 +112,7 @@ let dragY = 0;
 
 function tryClaim(tapX, tapY) {
   const st = window.shared;
-  if (!st || myRole === 0 || !symbols) return false;
+  if (!st || !isPlayerRole() || !symbols) return false;
 
   const worldW = width * 3;
   const worldH = height * 3;
@@ -188,9 +210,19 @@ function draw() {
   // First phone in (shareIsHost) = player 1; then pin in sessionStorage so a
   // reload or backgrounding can never swap the role. sessionStorage, not
   // localStorage: two windows on one laptop would share one localStorage.
+  // A non-host joiner takes ② — unless present phones already publish BOTH
+  // player roles, in which case it's an instruction phone (role 3, Step 16).
   if (myRole === 0 && window.shareConnected && !window.shareError) {
     const pinned = sessionStorage.getItem(ROLE_KEY);
-    myRole = pinned ? Number(pinned) : window.shareIsHost ? 1 : 2;
+    if (pinned) {
+      myRole = Number(pinned);
+    } else if (window.shareIsHost) {
+      myRole = 1;
+    } else if (roleHeldByOthers(1) && roleHeldByOthers(2)) {
+      myRole = 3; // both player slots taken → instruction phone
+    } else {
+      myRole = 2;
+    }
     sessionStorage.setItem(ROLE_KEY, String(myRole));
     shareSetMe('role', myRole); // partners read this from guests (quiet mode)
   }
@@ -216,6 +248,29 @@ function draw() {
     symbolsSeed = seedVal;
   }
 
+  // --- instruction phones (Step 16): their own world of riddles ---
+  // Same seed → same bounds/grid/camera, but the cards come from a derived
+  // seed so they sit in different areas than the clue symbols. Nothing on
+  // this screen is ever drawn for the players, and vice versa.
+  if (myRole === 3) {
+    if (seedVal != null && riddleSeed !== seedVal) {
+      riddleCards = buildRiddleWorld(seedVal);
+      riddleSeed = seedVal;
+    }
+    push();
+    translate(-camX, -camY);
+    drawWorldGrid(worldW, worldH);
+    drawRiddleCards(worldW, worldH);
+    pop();
+    drawScannerFrame(); // chrome only — there is nothing to claim here
+    drawConnectionStatus();
+    drawTopBar();
+    drawInvite();
+    drawWaitingForWorld();
+    drawEndBar(); // same message as the players, but no arrange button
+    return;
+  }
+
   // --- solve screen (Step 15): reached only via the button after the end bar ---
   updatePhase();
   if (gamePhase === 'solve') {
@@ -229,25 +284,7 @@ function draw() {
   // --- world (translated by the camera) ---
   push();
   translate(-camX, -camY);
-
-  // faint grid
-  const spacing = width / 5;
-  stroke(0, 0, 0, 30);
-  strokeWeight(1);
-  const firstX = Math.ceil(camX / spacing) * spacing;
-  for (let x = firstX; x <= camX + width; x += spacing) {
-    line(x, camY, x, camY + height);
-  }
-  const firstY = Math.ceil(camY / spacing) * spacing;
-  for (let y = firstY; y <= camY + height; y += spacing) {
-    line(camX, y, camX + width, y);
-  }
-
-  // world boundary
-  noFill();
-  stroke(0, 0, 0, 90);
-  strokeWeight(3);
-  rect(0, 0, worldW, worldH);
+  drawWorldGrid(worldW, worldH);
 
   // --- placeholder symbols (Step 8: ladder via tint + fill alpha) ---
   // circle = TEAR side, square = ACRE side; letter = pair A..D (shared colour)
@@ -318,40 +355,7 @@ function draw() {
 
   pop();
 
-  // --- scanner window (screen space, from Step 1) ---
-  const side = width * 0.6;
-  const x = width / 2 - side / 2;
-  const y = height / 2 - side / 2;
-
-  // Thin border
-  noFill();
-  stroke(0, 0, 0, 50);
-  strokeWeight(1);
-  rect(x, y, side, side);
-
-  // Faint crosshair at the centre
-  stroke(0, 40);
-  strokeWeight(1);
-  const arm = 18;
-  line(width / 2 - arm, height / 2, width / 2 + arm, height / 2);
-  line(width / 2, height / 2 - arm, width / 2, height / 2 + arm);
-
-  // Four corner brackets
-  stroke(0, 160);
-  strokeWeight(3);
-  const bracket = side * 0.12;
-  // top-left
-  line(x, y, x + bracket, y);
-  line(x, y, x, y + bracket);
-  // top-right
-  line(x + side, y, x + side - bracket, y);
-  line(x + side, y, x + side, y + bracket);
-  // bottom-left
-  line(x, y + side, x + bracket, y + side);
-  line(x, y + side, x, y + side - bracket);
-  // bottom-right
-  line(x + side, y + side, x + side - bracket, y + side);
-  line(x + side, y + side, x + side, y + side - bracket);
+  drawScannerFrame();
 
   drawConnectionStatus();
   drawTopBar();
@@ -404,6 +408,8 @@ function drawEndBar() {
 // in. The only thing draw() itself does is walk back to the map if the
 // end condition ever reverts (server reset).
 function updatePhase() {
+  // role 3 phones never arrange — if a pin ever changes under them, walk back
+  if (gamePhase === 'solve' && !isPlayerRole()) gamePhase = 'world';
   if (!allFound() && gamePhase === 'solve') gamePhase = 'world';
 }
 
@@ -440,7 +446,7 @@ function solveButtonRect() {
 }
 
 function drawSolveButton() {
-  if (!allFound()) return;
+  if (!allFound() || !isPlayerRole()) return; // instruction phones never arrange
 
   const r = solveButtonRect();
   push();
@@ -671,6 +677,155 @@ function buildWorld(seed) {
   }));
 }
 
+// faint grid + world boundary — identical on every screen (players scan
+// over it, instruction phones read their cards over it)
+function drawWorldGrid(worldW, worldH) {
+  const spacing = width / 5;
+  stroke(0, 0, 0, 30);
+  strokeWeight(1);
+  const firstX = Math.ceil(camX / spacing) * spacing;
+  for (let x = firstX; x <= camX + width; x += spacing) {
+    line(x, camY, x, camY + height);
+  }
+  const firstY = Math.ceil(camY / spacing) * spacing;
+  for (let y = firstY; y <= camY + height; y += spacing) {
+    line(camX, y, camX + width, y);
+  }
+
+  // world boundary
+  noFill();
+  stroke(0, 0, 0, 90);
+  strokeWeight(3);
+  rect(0, 0, worldW, worldH);
+}
+
+// scanner window (screen space, from Step 1) — players claim inside it;
+// instruction phones keep it purely so the two screens match
+function drawScannerFrame() {
+  const side = width * 0.6;
+  const x = width / 2 - side / 2;
+  const y = height / 2 - side / 2;
+
+  // Thin border
+  noFill();
+  stroke(0, 0, 0, 50);
+  strokeWeight(1);
+  rect(x, y, side, side);
+
+  // Faint crosshair at the centre
+  stroke(0, 40);
+  strokeWeight(1);
+  const arm = 18;
+  line(width / 2 - arm, height / 2, width / 2 + arm, height / 2);
+  line(width / 2, height / 2 - arm, width / 2, height / 2 + arm);
+
+  // Four corner brackets
+  stroke(0, 160);
+  strokeWeight(3);
+  const bracket = side * 0.12;
+  // top-left
+  line(x, y, x + bracket, y);
+  line(x, y, x, y + bracket);
+  // top-right
+  line(x + side, y, x + side - bracket, y);
+  line(x + side, y, x + side, y + bracket);
+  // bottom-left
+  line(x, y + side, x + bracket, y + side);
+  line(x, y + side, x, y + side - bracket);
+  // bottom-right
+  line(x + side, y + side, x + side - bracket, y + side);
+  line(x + side, y + side, x + side, y + side - bracket);
+}
+
+// --- instruction world (Step 16) ---
+
+// Four riddle positions from a DERIVED seed: same world bounds as the
+// players, different areas — kept clear of the centre (the sign) and of
+// each other, so no card ever sits on another or hides under the sign.
+function buildRiddleWorld(seed) {
+  const rand = mulberry32(seed + 7919);
+  const pts = [];
+  const minD = 0.24; // minimum spacing in world fractions
+  let guard = 0;
+  while (pts.length < 4 && guard++ < 5000) {
+    const p = { x: 0.1 + rand() * 0.8, y: 0.1 + rand() * 0.8 };
+    const clearOfCentre = Math.hypot(p.x - 0.5, p.y - 0.5) >= 0.26;
+    if (clearOfCentre && pts.every(q => Math.hypot(p.x - q.x, p.y - q.y) >= minD)) {
+      pts.push(p);
+    }
+  }
+  // deterministic padding if rejection sampling ever gives up (never expected)
+  const fallback = [
+    [0.15, 0.18],
+    [0.85, 0.22],
+    [0.2, 0.82],
+    [0.8, 0.78]
+  ];
+  let f = 0;
+  while (pts.length < 4) {
+    const g = fallback[f++];
+    pts.push({ x: g[0], y: g[1] });
+  }
+  return pts.map((p, i) => ({ nx: p.x, ny: p.y, text: RIDDLES[i] }));
+}
+
+// the four cards + the centre sign, in world space
+function drawRiddleCards(worldW, worldH) {
+  if (!riddleCards) return;
+  const cardW = Math.min(300, width * 0.7);
+  for (const c of riddleCards) {
+    drawInfoCard(c.text, c.nx * worldW, c.ny * worldH, cardW, 16, false);
+  }
+  const signW = Math.min(420, width * 0.85);
+  drawInfoCard(CENTER_MESSAGE, worldW / 2, worldH / 2, signW, 19, true);
+}
+
+// greedy word-wrap — textWidth() needs the size set first (call order)
+function wrapTextLines(str, maxW) {
+  const words = str.split(' ');
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    const t = cur ? cur + ' ' + w : w;
+    if (textWidth(t) > maxW && cur) {
+      lines.push(cur);
+      cur = w;
+    } else {
+      cur = t;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+// a white card with a black border and black wrapped text — the sketch's
+// black-border style; `cx`/`cy` centre the box in world coords
+function drawInfoCard(str, cx, cy, cardW, size, bold) {
+  push();
+  textStyle(bold ? BOLD : NORMAL);
+  textSize(size);
+  const lineH = size + 5;
+  const pad = 14;
+  const lines = wrapTextLines(str, cardW - pad * 2);
+  const cardH = lines.length * lineH + pad * 2;
+  const x = cx - cardW / 2;
+  const y = cy - cardH / 2;
+
+  fill(255);
+  stroke(0);
+  strokeWeight(3);
+  rect(x, y, cardW, cardH);
+
+  noStroke();
+  fill(0);
+  textAlign(LEFT, TOP);
+  for (let i = 0; i < lines.length; i++) {
+    text(lines[i], x + pad, y + pad + i * lineH);
+  }
+  textStyle(NORMAL);
+  pop();
+}
+
 // --- connection gate (plan: gate on the room actually being connected) ---
 function drawConnectionStatus() {
   if (window.shareConnected && !window.shareError) return; // in the room: quiet
@@ -738,14 +893,20 @@ function drawTopBar() {
   const spaceR = width - 16;
   const startX = spaceL + Math.max(0, (spaceR - spaceL - rowW) / 2);
   const sy = by - slotH / 2;
-  const ownArr = st ? (myRole === 2 ? st.p2Found : st.p1Found) : null;
-  const partnerArr = st ? (myRole === 2 ? st.p1Found : st.p2Found) : null;
+  // players watch their own half (solid) + their partner's (faint inset);
+  // an instruction phone sees COMBINED progress — solid once both players
+  // have found that pair
+  const isPlayer = isPlayerRole();
+  const ownArr = st && isPlayer ? (myRole === 2 ? st.p2Found : st.p1Found) : null;
+  const partnerArr = st && isPlayer ? (myRole === 2 ? st.p1Found : st.p2Found) : null;
 
   for (let k = 0; k < 4; k++) {
     const sx = startX + k * (slotW + gap);
     const col = PAIR_COLORS[k];
-    const own = !!(ownArr && ownArr[k]);
-    const partner = !!(partnerArr && partnerArr[k]);
+    const own = isPlayer
+      ? !!(ownArr && ownArr[k])
+      : !!(st && st.p1Found[k] && st.p2Found[k]); // role 3+: both halves in
+    const partner = isPlayer && !!(partnerArr && partnerArr[k]);
 
     // empty slot
     fill(255);
@@ -775,10 +936,13 @@ function drawTopBar() {
   pop();
 }
 
-// --- invite line: room + join link until a partner is in ---
+// --- invite line: room + join link until both players are in ---
 function drawInvite() {
-  const alone = !(window.shareConnected && !window.shareError && myRole > 0 && livePeers.size > 0);
-  if (!alone) return;
+  if (!(window.shareConnected && !window.shareError && myRole > 0)) return;
+  // Hide only once BOTH player roles are present — a role-3 phone in the
+  // room must never hide the invite while a real partner is still missing.
+  const here = n => myRole === n || roleHeldByOthers(n);
+  if (here(1) && here(2)) return;
 
   push();
   textAlign(CENTER, CENTER);
@@ -800,54 +964,88 @@ function drawInvite() {
   pop();
 }
 
-// --- role conflict resolver (Step 5 hardening) ---
-// The pin above is write-once, but a race at join time can leave BOTH phones
+// --- role conflict resolver (Step 5 hardening, extended for role 3) ---
+// The pin above is write-once, but a race at join time can leave TWO phones
 // on the same role: the server briefly reporting host to two simultaneous
-// joiners (both pin ①), or a stale sessionStorage value from a previous
-// session (both pin ②).
+// joiners (both pin ①), a stale sessionStorage value from a previous
+// session (both pin ②), or a third phone pinning ② before it can see that
+// both player roles are already published.
 //
 // Detection can't use guests/me: the server relays `shared` patches in both
 // directions but does NOT relay other clients' `me` patches, so a partner's
 // `role` in `guests` is only their join-time snapshot (the later joiner sees
 // it; the earlier joiner never sees updates). Instead every phone PUBLISHES
 // its role under its own shared key — `role_<clientId>` — and reads the
-// partner's from theirs; both directions sync through `shared`.
+// other's from theirs; both directions sync through `shared`.
 //
-// Resolution is symmetric — "my role equals my partner's published role" is
-// true on BOTH phones at once — and so is the fix, a tie-break over the same
-// two client ids:
-//   both ① → the higher clientId steps down to ②
-//   both ② → the lower clientId steps up to ①
-// Exactly one phone acts in either case, so roles always converge to opposite
-// values, while sequential joins keep first-in = ① (plan Step 5): the
-// tie-break only ever runs when a same-role conflict is actually visible.
+// Resolution is symmetric — "my role equals another phone's published role"
+// is true on BOTH phones at once — and so is the fix, a tie-break over the
+// same two client ids:
+//   both ① → the higher clientId steps down to ②, or to ③ if ② is taken
+//   both ② → if ① is free the lower clientId steps up (original rule); if
+//            ① is held by a live phone, the higher clientId becomes ③
+// Exactly one phone acts in either case, so roles converge to distinct
+// values (1, 2, 3, …), while sequential joins keep first-in = ① (Step 5).
+// Role 3 phones publish their key but never enter a tie-break.
 function resolveRoleConflict() {
   if (!window.shareConnected || window.shareError || !window.shareClientId || !window.shared) return;
-  if (myRole !== 1 && myRole !== 2) return; // pin not taken yet
+  if (myRole !== 1 && myRole !== 2 && myRole !== 3) return; // pin not taken yet
 
   // publish my role under my own key — idempotent: only writes on drift
   // (right after the pin, after a step-down, or if the server resets shared)
   const myKey = 'role_' + window.shareClientId;
   if (window.shared[myKey] !== myRole) shareSet(myKey, myRole);
+  if (myRole === 3) return; // instruction phones have no conflict to resolve
 
-  // partner: id from live presence (join/leave events), role from THEIR
-  // shared key — `shared` is the only channel that syncs in both directions
-  let partnerId = livePeers.values().next().value;
-  if (!partnerId) partnerId = (window.guests || []).find(g => g && g.id)?.id;
-  if (!partnerId || partnerId === window.shareClientId) return;
-  const partnerRole = window.shared['role_' + partnerId];
-  if (partnerRole !== 1 && partnerRole !== 2) return; // not published yet
-  if (partnerRole !== myRole) return; // opposite roles — the normal case
+  // the actual conflict: another phone publishing the SAME role as mine —
+  // not simply the first peer (a role-3 phone in the room must be skipped)
+  let partnerId = null;
+  for (const id of peerIds()) {
+    if (window.shared['role_' + id] === myRole) {
+      partnerId = id;
+      break;
+    }
+  }
+  if (!partnerId) return;
 
-  // same role on both phones: symmetric tie-break, exactly one side acts
+  // same role on two phones: symmetric tie-break, exactly one side acts
   const iAmLower = window.shareClientId < partnerId;
-  const stay = myRole === 1 ? iAmLower : !iAmLower; // ① survives on lower id, ② on higher
-  if (stay) return;
-  const to = myRole === 1 ? 2 : 1;
+  let to = -1;
+  if (myRole === 1) {
+    // both ① → higher id steps down to ②, or to ③ if ② is already taken
+    if (!iAmLower) to = roleHeldByOthers(2) ? 3 : 2;
+  } else {
+    // both ② → with ① free the lower id steps up (original rule); with ①
+    // taken by a live phone the higher id becomes an instruction phone
+    if (roleHeldByOthers(1)) {
+      if (!iAmLower) to = 3;
+    } else if (iAmLower) {
+      to = 1;
+    }
+  }
+  if (to === -1) return;
   myRole = to;
   sessionStorage.setItem(ROLE_KEY, String(to));
   shareSetMe('role', to); // still useful: guests seed livePeers from it
-  shareSet(myKey, to);    // partner reads this → conflict gone next frame
+  shareSet(myKey, to);    // others read this → conflict gone next frame
+}
+
+// every other phone we know about: live presence + guest snapshots
+// (guests go stale on leave, presence events never do — union is safest)
+function peerIds() {
+  const ids = new Set(livePeers);
+  for (const g of window.guests || []) if (g && g.id) ids.add(g.id);
+  ids.delete(window.shareClientId);
+  return ids;
+}
+
+// is `role` currently held by ANOTHER phone (published under role_<id>)?
+function roleHeldByOthers(role) {
+  if (!window.shared) return false;
+  for (const id of peerIds()) {
+    if (window.shared['role_' + id] === role) return true;
+  }
+  return false;
 }
 // guests (quiet mode) are snapshots that go stale, so: seed at welcome from
 // phones that report a role (i.e. running this build), then trust live
@@ -922,8 +1120,8 @@ function mouseReleased() {
 
   const moved = Math.hypot(mouseX - downX, mouseY - downY);
   if (moved < 20) {
-    // the button to the solve screen (Step 15) — checked before claiming
-    if (allFound()) {
+    // the button to the solve screen (Step 15) — players only
+    if (allFound() && isPlayerRole()) {
       const r = solveButtonRect();
       if (mouseX >= r.x && mouseX <= r.x + r.w && mouseY >= r.y && mouseY <= r.y + r.h) {
         posTiles = defaultSolveLayout(); // always a fresh start — never a restored one
