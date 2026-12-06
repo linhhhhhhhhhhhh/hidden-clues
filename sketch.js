@@ -103,7 +103,7 @@ const CLAIM_FLASH_MS = 400;
 // freshly shuffled inventory, so each new group begins from scratch.
 const TOP_BAR_H = 76; // top-bar strip height (drawTopBar)
 
-let gamePhase = 'world'; // 'world' (map) → 'solve' (arrangement) — one-way
+let gamePhase = 'world'; // 'world' (map) → 'solve' (arrangement) → 'solved'
 let posTiles = [null, null, null, null, null, null, null, null]; // 0-3: slots, 4-7: inventory
 let dragPair = 0; // pair under the finger (0 = nothing being dragged)
 let dragFromPos = -1; // position (0-7) the dragged tile was picked up from
@@ -281,6 +281,15 @@ function draw() {
     return; // no map, scanner, invite or end bar on this screen
   }
 
+  // --- solved screen (Step 17): both rows correct → congratulations ---
+  if (gamePhase === 'solved') {
+    syncArrangement(); // keep publishing — the partner's ghost never stops mattering
+    drawSolvedScreen();
+    drawConnectionStatus();
+    drawTopBar();
+    return;
+  }
+
   // --- world (translated by the camera) ---
   push();
   translate(-camX, -camY);
@@ -409,8 +418,27 @@ function drawEndBar() {
 // end condition ever reverts (server reset).
 function updatePhase() {
   // role 3 phones never arrange — if a pin ever changes under them, walk back
-  if (gamePhase === 'solve' && !isPlayerRole()) gamePhase = 'world';
-  if (!allFound() && gamePhase === 'solve') gamePhase = 'world';
+  if ((gamePhase === 'solve' || gamePhase === 'solved') && !isPlayerRole()) {
+    gamePhase = 'world';
+  }
+  if ((gamePhase === 'solve' || gamePhase === 'solved') && !allFound()) {
+    gamePhase = 'world';
+  }
+  // Step 17: both rows correct → the congratulations screen, checked every
+  // frame (not on drop) so the partner's sync arriving late still flips it
+  if (gamePhase === 'solve' && arrangementSolved()) gamePhase = 'solved';
+}
+
+// Step 17: the mystery is solved when MY four slots read 1-2-3-4 AND my
+// partner's published row (arr1/arr2, same per-role pattern as p1Found)
+// does too — both phones flip at the same moment
+function arrangementSolved() {
+  if (posTiles[0] !== 1 || posTiles[1] !== 2 || posTiles[2] !== 3 || posTiles[3] !== 4) {
+    return false;
+  }
+  const st = window.shared;
+  const pArr = st ? st[partnerArrKey()] : null;
+  return Array.isArray(pArr) && pArr.join() === '1,2,3,4';
 }
 
 // the layout is eight cells — four slots then four inventory positions —
@@ -577,6 +605,53 @@ function drawSolveScreen() {
     drawSolveTile(dragPair, side, dragX - sz / 2, dragY - sz / 2, sz, sz);
   }
 
+  pop();
+}
+
+// --- solved screen (Step 17) ---
+// Both rows read 1-2-3-4 → a centred black-bordered panel with the
+// congratulation, and beneath it your solved word spelled out as the four
+// tiles in order. Input is ignored in this phase (the pointer handlers
+// early-return), so a stray finger can never break a correct arrangement.
+function drawSolvedScreen() {
+  const side = myRole === 2 ? 'ACRE' : 'TEAR';
+
+  push();
+  textAlign(CENTER, CENTER);
+
+  // panel: white with a black border, sized to its text
+  const msg = "Congratulations! You've solved the mystery!";
+  const panelW = Math.min(340, width - 48);
+  textStyle(BOLD);
+  textSize(21);
+  const lineH = 27;
+  const pad = 20;
+  const lines = wrapTextLines(msg, panelW - pad * 2);
+  const panelH = lines.length * lineH + pad * 2;
+  const px = width / 2 - panelW / 2;
+  const py = height / 2 - (panelH + 26 + Math.min(300, width - 80)) / 2;
+
+  fill(255);
+  stroke(0);
+  strokeWeight(3);
+  rect(px, py, panelW, panelH);
+
+  noStroke();
+  fill(0);
+  for (let i = 0; i < lines.length; i++) {
+    text(lines[i], width / 2, py + pad + i * lineH + lineH / 2);
+  }
+
+  // the solved word: your four tiles in the correct order, full strength
+  const tileSize = Math.min(300, width - 80);
+  const gap = 14;
+  const cell = (tileSize - 3 * gap) / 4;
+  const rowY = py + panelH + 26;
+  for (let k = 0; k < 4; k++) {
+    drawSolveTile(k + 1, side, px + (panelW - tileSize) / 2 + k * (cell + gap), rowY, cell, cell);
+  }
+
+  textStyle(NORMAL);
   pop();
 }
 
@@ -1070,6 +1145,10 @@ function mousePressed() {
   downX = mouseX;
   downY = mouseY;
 
+  // solved screen (Step 17): input is ignored — a stray finger can never
+  // break a correct arrangement, and there is no way back (no replay, v1)
+  if (gamePhase === 'solved') return false;
+
   // solve screen (Step 15): pick up the tile under the finger — from a
   // slot or from the inventory row
   if (gamePhase === 'solve') {
@@ -1085,6 +1164,8 @@ function mousePressed() {
 }
 
 function mouseDragged() {
+  // solved screen: nothing moves — no tile drag, no panning
+  if (gamePhase === 'solved') return false;
   // solve screen: no panning — the grabbed tile follows the finger
   if (gamePhase === 'solve') {
     if (dragPair !== 0) {
@@ -1101,6 +1182,8 @@ function mouseDragged() {
 }
 
 function mouseReleased() {
+  // solved screen (Step 17): taps do nothing at all — no claims, no drops
+  if (gamePhase === 'solved') return false;
   if (gamePhase === 'solve') {
     // drop: an empty cell takes the tile, an occupied one swaps, and
     // anywhere else (or a sub-20 px jittery tap) it snaps back
