@@ -71,21 +71,20 @@ let claimFlash = null; // { nx, ny, pair, t0 } in world fractions + millis()
 const CLAIM_FLASH_MS = 400;
 
 // --- solve screen (Step 15) ---
-// After the end bar has been up for SOLVE_DELAY_MS the sketch switches
-// itself to an arrangement screen: your own four found clues in slots
-// numbered 1–4, drag one onto another to swap them, so the decoder can
-// call out an order and the player lines the clues up to match. Own half
-// only (TEAR for ①, ACRE for ②). The order lives in sessionStorage so a
-// reload restores it.
-const SOLVE_DELAY_MS = 4000; // end bar → solve screen
-const SOLVE_ORDER_KEY = 'hidden-clues-solve-order';
+// Once all eight halves are in, a button appears above the end bar;
+// tapping it opens the arrangement screen — four empty drop slots with
+// your own four found clues laid out beneath as a shuffled inventory
+// (random so the row order never hints at the answer). Drag tiles up
+// into the slots in the order the decoder calls out. Own half only
+// (TEAR for ①, ACRE for ②). The full layout lives in sessionStorage so
+// a reload restores it.
+const SOLVE_LAYOUT_KEY = 'hidden-clues-solve-layout';
 const TOP_BAR_H = 76; // top-bar strip height (drawTopBar)
 
 let gamePhase = 'world'; // 'world' (map) → 'solve' (arrangement) — one-way
-let solveT0 = null; // millis() when the end condition first became true
-let solveOrder = [1, 2, 3, 4]; // pair numbers left→right under slots 1–4
+let posTiles = [null, null, null, null, null, null, null, null]; // 0-3: slots, 4-7: inventory
 let dragPair = 0; // pair under the finger (0 = nothing being dragged)
-let dragFromSlot = -1; // slot the dragged tile was picked up from
+let dragFromPos = -1; // position (0-7) the dragged tile was picked up from
 let dragX = 0; // pointer position while dragging — the tile follows it
 let dragY = 0;
 
@@ -217,7 +216,7 @@ function draw() {
     symbolsSeed = seedVal;
   }
 
-  // --- solve screen (Step 15): end bar → auto-switch after the delay ---
+  // --- solve screen (Step 15): reached only via the button after the end bar ---
   updatePhase();
   if (gamePhase === 'solve') {
     drawSolveScreen();
@@ -358,6 +357,7 @@ function draw() {
   drawInvite();
   drawWaitingForWorld();
   drawEndBar();
+  drawSolveButton(); // the gate to the solve screen, once all eight are in
 }
 
 // --- end state (Step 11): all eight halves found on both phones ---
@@ -399,75 +399,109 @@ function drawEndBar() {
 }
 
 // --- solve screen (Step 15) ---
-// Phase transition: the end bar (drawEndBar) shows while allFound() first
-// holds; SOLVE_DELAY_MS later the map is replaced by the arrangement
-// screen. If the end condition ever reverts (server reset) we go back to
-// the map, and a reload therefore re-runs the delay before returning.
+// No auto-switch any more: the button (drawSolveButton) is the only way
+// in. The only thing draw() itself does is walk back to the map if the
+// end condition ever reverts (server reset).
 function updatePhase() {
-  if (!allFound()) {
-    solveT0 = null;
-    if (gamePhase === 'solve') gamePhase = 'world';
-    return;
-  }
-  if (solveT0 == null) solveT0 = millis();
-  if (gamePhase === 'world' && millis() - solveT0 >= SOLVE_DELAY_MS) {
-    solveOrder = loadSolveOrder();
-    gamePhase = 'solve';
-    dragPair = 0;
-    dragFromSlot = -1;
-  }
+  if (!allFound() && gamePhase === 'solve') gamePhase = 'world';
 }
 
-// the order is a permutation of 1..4 — anything else (corrupt storage,
-// a stale value) falls back to the default slot order
-function loadSolveOrder() {
+// the layout is eight cells — four slots then four inventory positions —
+// holding a permutation of 1..4 and four nulls; anything else (corrupt
+// storage, a stale value) starts from empty slots with a fresh shuffle
+function loadSolveLayout() {
   try {
-    const a = JSON.parse(sessionStorage.getItem(SOLVE_ORDER_KEY));
-    if (Array.isArray(a) && a.length === 4 && a.slice().sort((x, y) => x - y).join() === '1,2,3,4') {
-      return a;
+    const a = JSON.parse(sessionStorage.getItem(SOLVE_LAYOUT_KEY));
+    if (Array.isArray(a) && a.length === 8) {
+      const tiles = a.filter(v => v !== null);
+      if (tiles.length === 4 && tiles.slice().sort((x, y) => x - y).join() === '1,2,3,4') {
+        return a;
+      }
     }
-  } catch (e) { /* corrupt — fall through to the default */ }
-  return [1, 2, 3, 4];
+  } catch (e) { /* corrupt — fall through to a fresh shuffle */ }
+  return defaultSolveLayout();
 }
 
-function saveSolveOrder() {
+function saveSolveLayout() {
   try {
-    sessionStorage.setItem(SOLVE_ORDER_KEY, JSON.stringify(solveOrder));
-  } catch (e) { /* private mode etc. — order just won't survive a reload */ }
+    sessionStorage.setItem(SOLVE_LAYOUT_KEY, JSON.stringify(posTiles));
+  } catch (e) { /* private mode etc. — layout just won't survive a reload */ }
 }
 
-// slot geometry, shared by the drawing and the pointer handlers so
-// hit-testing always matches what is on screen (recomputed from the
-// live width/height, so a resize mid-drag stays honest)
+// empty slots + the four clues shuffled into the inventory row, so the
+// starting order can never hint at the answer
+function defaultSolveLayout() {
+  const a = [1, 2, 3, 4];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+  return [null, null, null, null, a[0], a[1], a[2], a[3]];
+}
+
+// the button above the end bar — the only way into the solve screen
+function solveButtonRect() {
+  const w = Math.min(280, width - 40);
+  const h = 52;
+  return { x: (width - w) / 2, y: height - 64 - 16 - h, w, h };
+}
+
+function drawSolveButton() {
+  if (!allFound()) return;
+
+  const r = solveButtonRect();
+  push();
+  fill(255);
+  stroke(0);
+  strokeWeight(3);
+  rect(r.x, r.y, r.w, r.h);
+  noStroke();
+  fill(0);
+  textAlign(CENTER, CENTER);
+  textStyle(BOLD);
+  textSize(18);
+  text('Arrange your clues', r.x + r.w / 2, r.y + r.h / 2 + 1);
+  textStyle(NORMAL);
+  pop();
+}
+
+// slot + inventory geometry, shared by the drawing and the pointer
+// handlers so hit-testing always matches what is on screen (recomputed
+// from the live width/height, so a resize mid-drag stays honest)
 function solveLayout() {
-  const gap = 16;
+  const gap = 16; // horizontal gap between the four columns
+  const rowGap = 26; // vertical gap between the slot row and the inventory
   const headerH = 64; // header line below the top bar
-  const labelH = 44; // numbered-circle row under the slots
   const top = TOP_BAR_H + headerH;
-  const areaH = height - 24 - top - labelH;
-  const slotW = Math.max(56, Math.min((width - 40 - 3 * gap) / 4, areaH));
+  const availH = height - 24 - top;
+  const slotW = Math.max(56, Math.min((width - 40 - 3 * gap) / 4, (availH - rowGap) / 2));
   const rowW = 4 * slotW + 3 * gap;
   const startX = (width - rowW) / 2;
-  const rowY = top + Math.max(0, (areaH - slotW) / 2);
+  const rowY = top + Math.max(0, (availH - (2 * slotW + rowGap)) / 2);
   const slots = [];
+  const inv = [];
   for (let k = 0; k < 4; k++) {
-    slots.push({ x: startX + k * (slotW + gap), y: rowY, w: slotW, h: slotW });
+    const x = startX + k * (slotW + gap);
+    slots.push({ x, y: rowY, w: slotW, h: slotW });
+    inv.push({ x, y: rowY + slotW + rowGap, w: slotW, h: slotW });
   }
-  return { slots, labelY: rowY + slotW + 22 };
+  return { slots, inv };
 }
 
-function solveSlotAt(px, py) {
-  const slots = solveLayout().slots;
-  for (let k = 0; k < 4; k++) {
-    const s = slots[k];
-    if (px >= s.x && px <= s.x + s.w && py >= s.y && py <= s.y + s.h) return k;
-  }
-  return -1;
+// 0..3 = slot boxes, 4..7 = inventory cells, -1 = nothing under the finger
+function solvePosAt(px, py) {
+  const L = solveLayout();
+  const hit = rects => rects.findIndex(r => px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h);
+  const s = hit(L.slots);
+  if (s >= 0) return s;
+  const i = hit(L.inv);
+  return i >= 0 ? 4 + i : -1;
 }
 
 function drawSolveScreen() {
   const L = solveLayout();
   const side = myRole === 2 ? 'ACRE' : 'TEAR';
+  const carrying = p => dragPair !== 0 && dragFromPos === p;
 
   push();
   textAlign(CENTER, CENTER);
@@ -480,37 +514,31 @@ function drawSolveScreen() {
   text('Arrange your clues', width / 2, TOP_BAR_H + 32);
   textStyle(NORMAL);
 
-  // four numbered slots, each holding its tile
+  // four empty drop slots — no numbers, the order is simply left to right
   for (let k = 0; k < 4; k++) {
     const s = L.slots[k];
-
-    // slot box — empty while its tile is in the dragging hand
     fill(255);
     stroke(0);
     strokeWeight(3);
     rect(s.x, s.y, s.w, s.h);
-    if (!(dragPair !== 0 && k === dragFromSlot)) {
-      drawSolveTile(solveOrder[k], side, s.x, s.y, s.w, s.h);
+    if (posTiles[k] != null && !carrying(k)) {
+      drawSolveTile(posTiles[k], side, s.x, s.y, s.w, s.h);
     }
+  }
 
-    // numbered label 1–4 under the slot
-    const cx = s.x + s.w / 2;
-    fill(255);
-    stroke(0);
-    strokeWeight(3);
-    circle(cx, L.labelY, 30);
-    fill(0);
-    noStroke();
-    textStyle(BOLD);
-    textSize(17);
-    text(String(k + 1), cx, L.labelY + 1);
-    textStyle(NORMAL);
+  // inventory: your four found clues, shuffled — loose art, no box
+  for (let k = 0; k < 4; k++) {
+    const pair = posTiles[4 + k];
+    if (pair != null && !carrying(4 + k)) {
+      const r = L.inv[k];
+      drawSolveTile(pair, side, r.x, r.y, r.w, r.h);
+    }
   }
 
   // the tile under the finger, on top of everything
   if (dragPair !== 0) {
-    const s = L.slots[dragFromSlot];
-    drawSolveTile(dragPair, side, dragX - s.w / 2, dragY - s.h / 2, s.w, s.h);
+    const sz = L.slots[0].w;
+    drawSolveTile(dragPair, side, dragX - sz / 2, dragY - sz / 2, sz, sz);
   }
 
   pop();
@@ -810,12 +838,13 @@ function mousePressed() {
   downX = mouseX;
   downY = mouseY;
 
-  // solve screen (Step 15): pick up the tile under the finger
+  // solve screen (Step 15): pick up the tile under the finger — from a
+  // slot or from the inventory row
   if (gamePhase === 'solve') {
-    const slot = solveSlotAt(mouseX, mouseY);
-    if (slot >= 0) {
-      dragPair = solveOrder[slot];
-      dragFromSlot = slot;
+    const pos = solvePosAt(mouseX, mouseY);
+    if (pos >= 0 && posTiles[pos] != null) {
+      dragPair = posTiles[pos];
+      dragFromPos = pos;
       dragX = mouseX;
       dragY = mouseY;
     }
@@ -841,29 +870,40 @@ function mouseDragged() {
 
 function mouseReleased() {
   if (gamePhase === 'solve') {
-    // drop: over a different slot swaps the two tiles; off any slot (or a
-    // sub-20 px jittery tap — same threshold as claiming) snaps back
+    // drop: an empty cell takes the tile, an occupied one swaps, and
+    // anywhere else (or a sub-20 px jittery tap) it snaps back
     if (dragPair !== 0) {
       const moved = Math.hypot(mouseX - downX, mouseY - downY);
-      const target = solveSlotAt(mouseX, mouseY);
-      if (moved >= 20 && target >= 0 && target !== dragFromSlot) {
-        const from = dragFromSlot;
-        const tmp = solveOrder[target];
-        solveOrder[target] = solveOrder[from];
-        solveOrder[from] = tmp;
-        saveSolveOrder();
+      const target = solvePosAt(mouseX, mouseY);
+      if (moved >= 20 && target >= 0 && target !== dragFromPos) {
+        const displaced = posTiles[target];
+        posTiles[target] = posTiles[dragFromPos];
+        posTiles[dragFromPos] = displaced; // null → the tile simply moves
+        saveSolveLayout();
       }
       dragPair = 0;
-      dragFromSlot = -1;
+      dragFromPos = -1;
     }
     return false;
   }
 
-  // tap vs drag (Step 10): compare press with release — under 20 px is a
-  // tap (finger jitter on a phone easily exceeds 10 px), more is a drag,
-  // and a drag must never claim.
   const moved = Math.hypot(mouseX - downX, mouseY - downY);
-  if (moved < 20) tryClaim(mouseX, mouseY);
+  if (moved < 20) {
+    // the button to the solve screen (Step 15) — checked before claiming
+    if (allFound()) {
+      const r = solveButtonRect();
+      if (mouseX >= r.x && mouseX <= r.x + r.w && mouseY >= r.y && mouseY <= r.y + r.h) {
+        posTiles = loadSolveLayout();
+        gamePhase = 'solve';
+        dragPair = 0;
+        dragFromPos = -1;
+        return false;
+      }
+    }
+    // tap vs drag (Step 10): under 20 px is a tap (finger jitter on a
+    // phone easily exceeds 10 px), more is a drag, and a drag never claims.
+    tryClaim(mouseX, mouseY);
+  }
   return false;
 }
 
